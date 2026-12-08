@@ -153,6 +153,7 @@ function loadUserData(email) {
 function saveUserData() {
   if (!currentUser || !appData) return;
   localStorage.setItem(STORAGE_KEYS.DATA_PREFIX + currentUser.email, JSON.stringify(appData));
+  saveCloudState();
   updateNotificationBadges();
 }
 
@@ -314,12 +315,36 @@ function updateNotificationBadges() {
 }
 
 // ==================== AUTHENTICATION ====================
-function handleLogin(e) {
+async function handleLogin(e) {
   e.preventDefault();
   const email = document.getElementById('login-email').value.trim().toLowerCase();
   const password = document.getElementById('login-password').value;
-  const user = getUsers().find(u => u.email === email && u.password === password);
 
+  if (supabaseClient) {
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) {
+      const err = document.getElementById('auth-error');
+      err.textContent = error.message;
+      err.classList.remove('hidden');
+      return;
+    }
+
+    const authUser = data.user;
+    const user = {
+      email: authUser.email,
+      name: authUser.user_metadata?.name || email.split('@')[0],
+      role: authUser.user_metadata?.role || 'Student',
+      motto: authUser.user_metadata?.motto || 'Stay focused and build daily momentum.',
+      avatarColor: authUser.user_metadata?.avatarColor || '#2563eb',
+      avatarImage: authUser.user_metadata?.avatarImage || null,
+      avatarEmoji: authUser.user_metadata?.avatarEmoji || null,
+      supabaseUserId: authUser.id
+    };
+    loginSuccess(user);
+    return;
+  }
+
+  const user = getUsers().find(u => u.email === email && u.password === password);
   if (!user) {
     const err = document.getElementById('auth-error');
     err.textContent = 'Invalid email or password. Try alex@example.com / dayflow123 or create an account.';
@@ -329,12 +354,54 @@ function handleLogin(e) {
   loginSuccess(user);
 }
 
-function handleRegister(e) {
+async function handleRegister(e) {
   e.preventDefault();
   const name = document.getElementById('reg-name').value.trim();
   const email = document.getElementById('reg-email').value.trim().toLowerCase();
   const password = document.getElementById('reg-password').value;
   const role = document.getElementById('reg-role').value;
+
+  if (supabaseClient) {
+    const { data, error } = await supabaseClient.auth.signUp({
+      email,
+      password,
+      options: {
+        data: {
+          name,
+          role,
+          motto: 'Stay focused and build daily momentum.',
+          avatarColor: '#2563eb',
+          avatarImage: null,
+          avatarEmoji: null
+        }
+      }
+    });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    if (!data.session) {
+      alert('Account created. Check your email, confirm your address, then sign in.');
+      switchAuthMode('login');
+      return;
+    }
+
+    const authUser = data.user;
+    loginSuccess({
+      email,
+      name,
+      role,
+      motto: 'Stay focused and build daily momentum.',
+      avatarColor: '#2563eb',
+      avatarImage: null,
+      avatarEmoji: null,
+      supabaseUserId: authUser.id
+    });
+    showToast('Welcome to DayFlow, ' + name + '!');
+    return;
+  }
 
   const users = getUsers();
   if (users.some(u => u.email === email)) {
@@ -364,10 +431,32 @@ function quickDemoLogin() {
   loginSuccess(demo);
 }
 
-function loginSuccess(user) {
+async function loginSuccess(user) {
   currentUser = user;
   localStorage.setItem(STORAGE_KEYS.SESSION, user.email);
   loadUserData(user.email);
+
+  if (supabaseClient && user.supabaseUserId) {
+    const cloudState = await loadCloudState();
+    if (cloudState?.data) {
+      appData = cloudState.data;
+      if (cloudState.profile) {
+        currentUser = { ...currentUser, ...cloudState.profile };
+      }
+      if (!appData.noteFolders || appData.noteFolders.length === 0) {
+        appData.noteFolders = JSON.parse(JSON.stringify(DEFAULT_NOTE_FOLDERS));
+      }
+      if (!appData.bin) appData.bin = [];
+      if (!appData.timerPresets) appData.timerPresets = JSON.parse(JSON.stringify(DEFAULT_TIMER_PRESETS));
+      if (appData.preferences) {
+        currentNoteViewMode = appData.preferences.noteViewMode || 'grid';
+        isSidebarCollapsed = !!appData.preferences.sidebarCollapsed;
+      }
+    } else {
+      await saveCloudState();
+    }
+  }
+
   applyTheme(appData.preferences.theme || 'light');
   applySidebarState();
   syncProfileUI();
@@ -377,7 +466,10 @@ function loginSuccess(user) {
   startClockAndAlarmEngine();
 }
 
-function handleLogout() {
+async function handleLogout() {
+  if (supabaseClient) {
+    await supabaseClient.auth.signOut();
+  }
   localStorage.removeItem(STORAGE_KEYS.SESSION);
   currentUser = null;
   appData = null;
@@ -1215,6 +1307,8 @@ function renderSavedTimersGrid() {
         </div>
       </div>
 
+      <div onclick="applyTimerPreset('${p.id}')" class="cursor-pointer">
+        <p class="font-bold text-sm text-slate-900 dark:text-white truncate">${escapeHtml(p.name)}</p>
       <div onclick="applyTimerPreset('${p.id}')" class="cursor-pointer">
         <p class="font-bold text-sm text-slate-900 dark:text-white truncate">${escapeHtml(p.name)}</p>
         <p class="text-lg font-extrabold text-blue-600 dark:text-cyan-400 tabular-nums mt-0.5">${formatDurationCompact(p.seconds)}</p>
@@ -2442,4 +2536,37 @@ function applyAiGeneratedContent() {
     switchTab('notes');
     showToast('AI Study Note saved & pinned! ✨');
   }
+}
+
+// Initialize the Supabase client and cloud-state helpers alongside the existing local storage behavior.
+const SUPABASE_URL = 'https://zwkappxcdnqqkrkjtsts.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_xhG1P8JZUMRxcujEuN39aQ_pqNlBora';
+const SUPABASE_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/gemini`;
+const supabaseClient = window.supabase
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
+  : null;
+
+async function saveCloudState() {
+  if (!supabaseClient || !appData || !currentUser?.supabaseUserId) return;
+
+  await supabaseClient.from('app_state').upsert({
+    user_id: currentUser.supabaseUserId,
+    email: currentUser.email,
+    profile: currentUser,
+    data: appData,
+    updated_at: new Date().toISOString()
+  }, { onConflict: 'user_id' });
+}
+
+async function loadCloudState() {
+  if (!supabaseClient || !currentUser?.supabaseUserId) return null;
+
+  const { data, error } = await supabaseClient
+    .from('app_state')
+    .select('profile,data')
+    .eq('user_id', currentUser.supabaseUserId)
+    .maybeSingle();
+
+  if (error) return null;
+  return data;
 }
