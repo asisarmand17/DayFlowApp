@@ -1742,7 +1742,7 @@ function renderNotes() {
                 ${n.pinned ? '<span class="text-xs" title="Pinned">📌</span>' : ''}
                 <h4 class="font-bold text-sm sm:text-base text-slate-900 dark:text-white truncate">${escapeHtml(n.title)}</h4>
               </div>
-              <p class="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">${escapeHtml(n.body)}</p>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">${escapeHtml(n.body)}</p>
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
@@ -1778,8 +1778,8 @@ function renderNotes() {
             </div>
           </div>
           <div onclick="openNoteModal('${n.id}')" class="cursor-pointer space-y-2">
-            <h4 class="font-extrabold text-lg text-slate-900 dark:text-white">${escapeHtml(n.title)}</h4>
-            <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">${escapeHtml(n.body)}</p>
+            <h4 class="font-extrabold text-lg text-slate-900 dark:text-white">${escapeHtml(payload.title)}</h4>
+            <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">${escapeHtml(payload.body)}</p>
           </div>
         </div>
       `;
@@ -2237,24 +2237,9 @@ function sendSystemNotification(title, body) {
 let aiAssistantMode = 'tasks';
 let lastAiGeneratedPayload = null;
 
-function saveGeminiApiKey() {
-  if (!appData) return;
-  const keyVal = (document.getElementById('pref-gemini-key').value || '').trim();
-  appData.preferences.geminiApiKey = keyVal;
-  saveUserData();
-  updateAiModeBadge();
-  showToast(keyVal ? 'Gemini API Key saved!' : 'Switched to Built-in Smart AI.');
-}
-
 function updateAiModeBadge() {
   const badge = document.getElementById('ai-mode-badge');
-  const keyInput = document.getElementById('pref-gemini-key');
-  if (!appData) return;
-  const hasKey = !!(appData.preferences && appData.preferences.geminiApiKey);
-  if (keyInput) keyInput.value = appData.preferences.geminiApiKey || '';
-  if (badge) {
-    badge.textContent = hasKey ? 'Gemini Live API Connected' : 'Built-in Smart AI';
-  }
+  if (badge) badge.textContent = 'Gemini Live AI';
 }
 
 function openAiAssistantModal(mode = 'tasks') {
@@ -2303,21 +2288,17 @@ async function runAiAssistantGeneration() {
   btn.disabled = true;
   label.textContent = 'Thinking...';
 
-  const apiKey = appData && appData.preferences && appData.preferences.geminiApiKey;
-
   try {
-    if (apiKey) {
-      const liveResult = await callGeminiRestApi(apiKey, promptText, aiAssistantMode);
-      if (liveResult) {
-        lastAiGeneratedPayload = liveResult;
-        renderAiPreview(liveResult, '✨ Gemini Live Response');
-        btn.disabled = false;
-        label.textContent = origLabel;
-        return;
-      }
+    const liveResult = await callGeminiRestApi(promptText, aiAssistantMode);
+    if (liveResult) {
+      lastAiGeneratedPayload = liveResult;
+      renderAiPreview(liveResult, '✨ Gemini Live Response');
+      btn.disabled = false;
+      label.textContent = origLabel;
+      return;
     }
   } catch (err) {
-    // Fallback gracefully to deterministic smart planner
+    console.warn('Gemini Edge Function unavailable; using local fallback.', err);
   }
 
   // Built-in Smart Local AI Breakdown Engine (works offline & without API keys)
@@ -2330,61 +2311,36 @@ async function runAiAssistantGeneration() {
   label.textContent = origLabel;
 }
 
-async function callGeminiRestApi(apiKey, promptText, mode) {
+async function callGeminiRestApi(promptText, mode) {
   const sysInstruction = mode === 'tasks'
     ? 'Return ONLY valid JSON: {"type":"tasks","items":[{"title":"...","time":"HH:MM","routine":"Morning|Afternoon|Evening","notes":"..."}]} with 3 to 4 actionable tasks.'
     : 'Return ONLY valid JSON: {"type":"note","title":"...","folder":"Study","body":"..."} with a concise structured study note.';
 
-  const modelNames = await getAvailableGeminiModels(apiKey);
+  const res = await fetch(SUPABASE_FUNCTION_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'apikey': SUPABASE_PUBLISHABLE_KEY,
+      'Authorization': `Bearer ${SUPABASE_PUBLISHABLE_KEY}`
+    },
+    body: JSON.stringify({ prompt: `${sysInstruction}\n\nUser goal: ${promptText}` })
+  });
 
-  for (const modelName of modelNames) {
-    try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/${modelName}:generateContent`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: `${sysInstruction}\n\nUser goal: ${promptText}` }] }]
-        })
-      });
-      if (!res.ok) continue;
+  if (!res.ok) return null;
 
-      const data = await res.json();
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const cleaned = rawText.replace(/```json|```/gi, '').trim();
-      const parsed = JSON.parse(cleaned);
-      if (parsed && parsed.type) return parsed;
-    } catch (err) {
-      // Try the next available model.
-    }
-  }
+  const data = await res.json();
+  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text
+    || data?.text
+    || data?.result
+    || '';
+  const cleaned = String(rawText).replace(/```json|```/gi, '').trim();
 
-  return null;
-}
-
-async function getAvailableGeminiModels(apiKey) {
-  // The live integration uses Gemini 3.5 Flash Lite exclusively.
   try {
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-      headers: { 'x-goog-api-key': apiKey }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const usable = (data.models || [])
-        .filter(model => (model.supportedGenerationMethods || []).includes('generateContent'))
-        .map(model => model.name);
-
-      if (usable.includes('models/gemini-3.5-flash-lite')) {
-        return ['models/gemini-3.5-flash-lite'];
-      }
-    }
+    const parsed = JSON.parse(cleaned);
+    return parsed && parsed.type ? parsed : null;
   } catch (err) {
-    // Still try the requested model directly below.
+    return null;
   }
-
-  return ['models/gemini-3.5-flash-lite'];
 }
 
 function buildSmartHeuristicPlan(goal, mode) {
