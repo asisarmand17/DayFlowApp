@@ -1307,9 +1307,7 @@ function renderSavedTimersGrid() {
         </div>
       </div>
 
-      <div onclick="applyTimerPreset('${p.id}')" class="cursor-pointer">
-        <p class="font-bold text-sm text-slate-900 dark:text-white truncate">${escapeHtml(p.name)}</p>
-      <div onclick="applyTimerPreset('${p.id}')" class="cursor-pointer">
+      <div onclick="applyTimerPreset('${p.id}')" class="cursor-pointer min-w-0">
         <p class="font-bold text-sm text-slate-900 dark:text-white truncate">${escapeHtml(p.name)}</p>
         <p class="text-lg font-extrabold text-blue-600 dark:text-cyan-400 tabular-nums mt-0.5">${formatDurationCompact(p.seconds)}</p>
         <p class="text-[11px] text-slate-400 mt-1 truncate">${SOUND_LABELS[p.sound] || SOUND_LABELS.chime}</p>
