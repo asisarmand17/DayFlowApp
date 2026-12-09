@@ -436,23 +436,29 @@ async function loginSuccess(user) {
   localStorage.setItem(STORAGE_KEYS.SESSION, user.email);
   loadUserData(user.email);
 
-  if (supabaseClient && user.supabaseUserId) {
-    const cloudState = await loadCloudState();
-    if (cloudState?.data) {
-      appData = cloudState.data;
-      if (cloudState.profile) {
-        currentUser = { ...currentUser, ...cloudState.profile };
+  if (supabaseClient) {
+    const { data: sessionData } = await supabaseClient.auth.getSession();
+    const authUserId = sessionData?.session?.user?.id || user.supabaseUserId;
+
+    if (authUserId) {
+      currentUser.supabaseUserId = authUserId;
+      const cloudState = await loadCloudState();
+      if (cloudState?.data) {
+        appData = cloudState.data;
+        if (cloudState.profile) {
+          currentUser = { ...currentUser, ...cloudState.profile };
+        }
+        if (!appData.noteFolders || appData.noteFolders.length === 0) {
+          appData.noteFolders = JSON.parse(JSON.stringify(DEFAULT_NOTE_FOLDERS));
+        }
+        if (!appData.bin) appData.bin = [];
+        if (!appData.timerPresets) appData.timerPresets = JSON.parse(JSON.stringify(DEFAULT_TIMER_PRESETS));
+        if (appData.preferences) {
+          currentNoteViewMode = appData.preferences.noteViewMode || 'grid';
+          isSidebarCollapsed = !!appData.preferences.sidebarCollapsed;
+        }
       }
-      if (!appData.noteFolders || appData.noteFolders.length === 0) {
-        appData.noteFolders = JSON.parse(JSON.stringify(DEFAULT_NOTE_FOLDERS));
-      }
-      if (!appData.bin) appData.bin = [];
-      if (!appData.timerPresets) appData.timerPresets = JSON.parse(JSON.stringify(DEFAULT_TIMER_PRESETS));
-      if (appData.preferences) {
-        currentNoteViewMode = appData.preferences.noteViewMode || 'grid';
-        isSidebarCollapsed = !!appData.preferences.sidebarCollapsed;
-      }
-    } else {
+
       await saveCloudState();
     }
   }
@@ -2545,26 +2551,51 @@ const supabaseClient = window.supabase
   : null;
 
 async function saveCloudState() {
-  if (!supabaseClient || !appData || !currentUser?.supabaseUserId) return;
+  if (!supabaseClient || !appData || !currentUser) return false;
 
-  await supabaseClient.from('app_state').upsert({
-    user_id: currentUser.supabaseUserId,
+  const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+  if (sessionError) {
+    console.error('Could not get Supabase session:', sessionError);
+    return false;
+  }
+
+  const authUserId = sessionData?.session?.user?.id || currentUser.supabaseUserId;
+  if (!authUserId) return false;
+
+  currentUser.supabaseUserId = authUserId;
+  const { error } = await supabaseClient.from('app_state').upsert({
+    user_id: authUserId,
     email: currentUser.email,
     profile: currentUser,
     data: appData,
     updated_at: new Date().toISOString()
   }, { onConflict: 'user_id' });
+
+  if (error) {
+    console.error('Could not save DayFlow cloud state:', error);
+    showToast('Cloud sync failed: ' + error.message);
+    return false;
+  }
+
+  return true;
 }
 
 async function loadCloudState() {
-  if (!supabaseClient || !currentUser?.supabaseUserId) return null;
+  if (!supabaseClient || !currentUser) return null;
+
+  const { data: sessionData } = await supabaseClient.auth.getSession();
+  const authUserId = sessionData?.session?.user?.id || currentUser.supabaseUserId;
+  if (!authUserId) return null;
 
   const { data, error } = await supabaseClient
     .from('app_state')
     .select('profile,data')
-    .eq('user_id', currentUser.supabaseUserId)
+    .eq('user_id', authUserId)
     .maybeSingle();
 
-  if (error) return null;
+  if (error) {
+    console.error('Could not load DayFlow cloud state:', error);
+    return null;
+  }
   return data;
 }
